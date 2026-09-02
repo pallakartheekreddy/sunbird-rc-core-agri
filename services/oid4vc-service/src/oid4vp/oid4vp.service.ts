@@ -458,6 +458,12 @@ export class Oid4vpService {
             format,
             claims: parsed.claims,
             algs: this.presentationAlgs(entry),
+            // Carried through, not recomputed: the over-disclosure check needs
+            // what the holder actually revealed in the `~` segments, and
+            // `claims` is a merged view that also contains the signed payload's
+            // registered claims. Omitting this silently disables the check —
+            // every SD-JWT presentation, DCQL or PEX, passes through here.
+            disclosedNames: parsed.disclosedNames,
           },
         ],
         holderDid: parsed.subjectId,
