@@ -7,6 +7,7 @@ import {
 } from './claim-source.interface';
 import { HttpClaimSource } from './http.claim-source';
 import { RegistryClaimSource } from './registry.claim-source';
+import { AuthorityClaimSource } from './authority.claim-source';
 
 /** The credential-type fields the factory may key on. */
 export interface ClaimSourceTarget {
@@ -48,6 +49,20 @@ export class ClaimSourceFactory {
     // through POST /oid4vc/offer, supplying claims from its own backend, and never
     // want a credential mintable from a login alone.
     if (name === 'none') throw new ClaimSourceNotConfiguredError(target.name);
+
+    // Issues through a Sunbird RC Authority Service and links the SD-JWT back to the
+    // credential the Authority issued. Built per call: it holds only configuration.
+    if (name === 'authority') {
+      if (!this.config.authority?.baseUrl) {
+        throw new ClaimSourceUnavailableError(
+          'authority',
+          'AUTHORITY_BASE_URL is not set. Set it, map this credential type to another ' +
+            'claim source in CLAIM_SOURCE_MAP, or set CLAIM_SOURCE_DEFAULT=none if this ' +
+            'deployment issues only through POST /oid4vc/offer.',
+        );
+      }
+      return new AuthorityClaimSource();
+    }
 
     if (name === 'registry') {
       if (!this.registrySource.available) {
