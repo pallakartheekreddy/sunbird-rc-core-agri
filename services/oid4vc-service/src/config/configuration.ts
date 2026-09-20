@@ -109,7 +109,35 @@ export interface ClaimSourceSpec {
 }
 
 /** Names with built-in meaning, which a declared source must not shadow. */
-const RESERVED_SOURCE_NAMES = new Set(['registry', 'none']);
+const RESERVED_SOURCE_NAMES = new Set(['registry', 'none', 'authority']);
+
+/**
+ * A Sunbird RC Authority Service to issue through.
+ *
+ * Separate from the generic named claim sources because this one does more than
+ * read: it asks the Authority to issue its own credential and carries the
+ * resulting identifier into the SD-JWT, which needs a profile mapping a URL alone
+ * cannot express.
+ */
+export interface AuthorityConfig {
+  /** The Authority Service. Its presence is what declares this source usable. */
+  baseUrl: string;
+  /** Bearer token for the server-to-server call. Never a holder's token. */
+  token?: string;
+  /** Credential schemaId or name -> Authority credential profile id. */
+  profileMap: Record<string, string>;
+  /** The record field a holder's subject identifier is matched against. */
+  subjectField: string;
+  /**
+   * Extra headers identifying this service to the Authority Service.
+   *
+   * A bearer token covers the ordinary case. This covers deployments whose Authority
+   * expects something else, without the issuer having to know which scheme that is.
+   */
+  headers: Record<string, string>;
+  /** Request timeout. A wallet is waiting on this call, so it is bounded. */
+  timeoutMs: number;
+}
 
 /**
  * Discovers named claim sources from `CLAIM_SOURCE_<NAME>_URL` variables.
@@ -255,6 +283,7 @@ export interface Oid4vcConfig {
    * `registry` is always available (configured by `REGISTRY_*` above) and needs no
    * entry here; anything else is declared with `CLAIM_SOURCE_<NAME>_*`.
    */
+  authority: AuthorityConfig;
   claimSources: Record<string, ClaimSourceSpec>;
   /**
    * Credential type -> claim source name. Keys match a credential's `schemaId` or
@@ -405,6 +434,24 @@ export const loadConfig = (): Oid4vcConfig => ({
       console.warn(`[configuration] ${m}`),
     ),
     birthDateField: process.env.REGISTRY_BIRTHDATE_FIELD || '',
+  },
+  authority: {
+    baseUrl: (process.env.AUTHORITY_BASE_URL || '').trim(),
+    token: process.env.AUTHORITY_TOKEN || undefined,
+    profileMap: parseStringMap(
+      process.env.AUTHORITY_PROFILE_MAP || '',
+      'AUTHORITY_PROFILE_MAP',
+      'credential schemaId or name -> Authority credential profile id',
+      (m) => console.warn(`[configuration] ${m}`),
+    ),
+    subjectField: (process.env.AUTHORITY_SUBJECT_FIELD || 'nationalId').trim(),
+    headers: parseStringMap(
+      process.env.AUTHORITY_HEADERS || '',
+      'AUTHORITY_HEADERS',
+      'header name -> value',
+      (m) => console.warn(`[configuration] ${m}`),
+    ),
+    timeoutMs: num(process.env.AUTHORITY_TIMEOUT, 8000),
   },
   claimSources: parseClaimSources(process.env, (m) => console.warn(`[configuration] ${m}`)),
   claimSourceMap: parseStringMap(
