@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { loadConfig } from '../config/configuration';
+import { AuthorityTokenProvider, authorityTokenProvider } from './authority-token';
 import { resolveRegistryClaims } from '../oid4vci/registry-claims.util';
 import {
   ClaimSourceUnavailableError,
@@ -35,6 +36,18 @@ import {
 export class AuthorityClaimSource implements ClaimSourceProvider {
   private readonly logger = new Logger(AuthorityClaimSource.name);
   private readonly config = loadConfig();
+
+  /**
+   * Client credentials, exchanged for a token whenever the current one is near expiry.
+   * Null when this deployment configures a static token or custom headers instead.
+   */
+  private readonly tokens: AuthorityTokenProvider | null = authorityTokenProvider({
+    tokenUrl: this.config.authority?.tokenUrl,
+    clientId: this.config.authority?.clientId,
+    clientSecret: this.config.authority?.clientSecret,
+    scope: this.config.authority?.scope,
+    timeoutMs: this.config.authority?.timeoutMs,
+  });
 
   /** The claim carrying the Authority credential's identifier. Technical linkage. */
   static readonly LINKAGE_CLAIM = 'authorityCredentialId';
@@ -165,9 +178,11 @@ export class AuthorityClaimSource implements ClaimSourceProvider {
     });
   }
 
-  private headers(): Record<string, string> {
+  private async headers(): Promise<Record<string, string>> {
     const h: Record<string, string> = { 'content-type': 'application/json' };
-    const token = this.config.authority?.token;
+    // Client credentials first: a token acquired now, and re-acquired when it ages out.
+    // The static token below remains for deployments that do not use OAuth2 at all.
+    const token = this.tokens ? await this.tokens.get() : this.config.authority?.token;
     // Server to server. The holder's token is deliberately NOT forwarded: this call is
     // made as the issuing service, and a holder must not be able to act as it.
     if (token) h.authorization = `Bearer ${token}`;
@@ -184,18 +199,18 @@ export class AuthorityClaimSource implements ClaimSourceProvider {
   }
 
   private async get(base: string, path: string) {
-    return this.call(base, path, { method: 'GET', headers: this.headers() });
+    return this.call(base, path, { method: 'GET', headers: await this.headers() });
   }
 
   private async post(base: string, path: string, body: unknown) {
     return this.call(base, path, {
       method: 'POST',
-      headers: this.headers(),
+      headers: await this.headers(),
       body: JSON.stringify(body),
     });
   }
 
-  private async call(base: string, path: string, init: RequestInit) {
+  private async call(base: string, path: string, init: RequestInit, retried = false) {
     const url = `${base}${path}`;
     const timeoutMs = this.config.authority?.timeoutMs ?? 8000;
     let response: Response;
@@ -203,6 +218,16 @@ export class AuthorityClaimSource implements ClaimSourceProvider {
       response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err: any) {
       throw new ClaimSourceUnavailableError('authority', `${path}: ${err?.message ?? err}`);
+    }
+    if ((response.status === 401 || response.status === 403) && this.tokens && !retried) {
+      // The token was refused. It may have been revoked, or the two clocks may disagree by
+      // more than the renewal margin. Drop it and try once with a fresh one — a retry here
+      // is the difference between a transient mismatch and a failed issuance for a holder
+      // who is standing there waiting.
+      this.logger.warn(`${path} answered ${response.status}; re-acquiring a token and retrying`);
+      this.tokens.invalidate();
+      const headers = await this.headers();
+      return this.call(base, path, { ...init, headers }, true);
     }
     if (response.status === 404) {
       // A 404 here is a profile or binding that does not exist, which is a

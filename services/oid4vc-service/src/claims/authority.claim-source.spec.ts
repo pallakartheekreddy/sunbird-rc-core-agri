@@ -1,5 +1,6 @@
 import { AuthorityClaimSource } from './authority.claim-source';
 import { ClaimSourceUnavailableError, SubjectNotFoundError } from './claim-source.interface';
+import { resetAuthorityTokenProviders } from './authority-token';
 
 /**
  * The Authority claim source, and specifically the linkage claim.
@@ -217,6 +218,82 @@ describe('AuthorityClaimSource', () => {
     await new AuthorityClaimSource().resolve(REQUEST as any);
     const search = a.calls.find((c) => c.url.includes('/records/search'))!;
     expect(JSON.parse(search.init.body).filters).toHaveProperty('farmerId');
+  });
+});
+
+describe('authenticating with client credentials', () => {
+  const saved = { ...process.env };
+  let fetchSpy: jest.SpyInstance;
+  beforeEach(() => {
+    jest.resetModules();
+    // Providers are cached per (endpoint, client) for the life of the module, which is
+    // what makes them shared across per-request claim sources. Tests must start from an
+    // empty cache or a token minted by the previous test is still valid here.
+    resetAuthorityTokenProviders();
+    configure({
+      AUTHORITY_TOKEN_URL: 'http://keycloak:8080/auth/realms/authority/protocol/openid-connect/token',
+      AUTHORITY_CLIENT_ID: 'agri-farmer-officer',
+      AUTHORITY_CLIENT_SECRET: 'sekrit',
+    });
+  });
+  afterEach(() => {
+    fetchSpy?.mockRestore();
+    process.env = { ...saved };
+  });
+
+  /** The Authority, plus the IdP in front of it. */
+  function stack(opts: { rejectFirst?: boolean } = {}) {
+    const a = authority();
+    let minted = 0;
+    let rejected = false;
+    const calls: string[] = [];
+    const impl = async (url: string, init: any) => {
+      const u = String(url);
+      calls.push(u);
+      if (u.includes('/openid-connect/token')) {
+        minted += 1;
+        const body = { access_token: `tok-${minted}`, expires_in: 60 };
+        return { ok: true, status: 200, json: async () => body, text: async () => '' };
+      }
+      if (opts.rejectFirst && !rejected && u.endsWith('/issue')) {
+        rejected = true;
+        return { ok: false, status: 401, text: async () => 'expired', json: async () => ({}) };
+      }
+      return a.impl(u, init);
+    };
+    fetchSpy = jest.spyOn(global, 'fetch' as any).mockImplementation(impl as any);
+    return { authorityCalls: a.calls, minted: () => minted, calls };
+  }
+
+  it('presents a token it obtained, not one from configuration', async () => {
+    const s = stack();
+    const result = await new AuthorityClaimSource().resolve(REQUEST as any);
+    expect(result.claims.authorityCredentialId).toBe(CREDENTIAL_ID);
+    for (const call of s.authorityCalls) {
+      expect(call.init.headers.authorization).toBe('Bearer tok-1');
+    }
+  });
+
+  it('obtains the token once and reuses it across the calls of one issuance', async () => {
+    const s = stack();
+    await new AuthorityClaimSource().resolve(REQUEST as any);
+    expect(s.minted()).toBe(1);
+  });
+
+  it('re-acquires and retries when the Authority refuses the token', async () => {
+    // A revoked token, or clocks apart by more than the renewal margin. One retry is the
+    // difference between a transient mismatch and a holder being told issuance failed.
+    const s = stack({ rejectFirst: true });
+    const result = await new AuthorityClaimSource().resolve(REQUEST as any);
+    expect(result.claims.authorityCredentialId).toBe(CREDENTIAL_ID);
+    expect(s.minted()).toBe(2);
+  });
+
+  it('never sends the client secret to the Authority', async () => {
+    const s = stack();
+    await new AuthorityClaimSource().resolve(REQUEST as any);
+    const toAuthority = JSON.stringify(s.authorityCalls);
+    expect(toAuthority).not.toContain('sekrit');
   });
 });
 
