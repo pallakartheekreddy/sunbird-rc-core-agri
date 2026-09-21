@@ -122,8 +122,22 @@ const RESERVED_SOURCE_NAMES = new Set(['registry', 'none', 'authority']);
 export interface AuthorityConfig {
   /** The Authority Service. Its presence is what declares this source usable. */
   baseUrl: string;
-  /** Bearer token for the server-to-server call. Never a holder's token. */
+  /**
+   * Static bearer token for the server-to-server call. Never a holder's token.
+   *
+   * Superseded by the client-credentials settings below where those are configured: a
+   * static token cannot outlive its own expiry, so it suits only a deployment whose
+   * Authority is fronted by something other than OAuth2.
+   */
   token?: string;
+  /** OAuth2 token endpoint, for exchanging client credentials. */
+  tokenUrl?: string;
+  /** The issuing service's own client id at that endpoint. */
+  clientId?: string;
+  /** Its secret. Injected like every other secret, never committed. */
+  clientSecret?: string;
+  /** Optional scope, for an Authority that scopes its administrative API. */
+  scope?: string;
   /** Credential schemaId or name -> Authority credential profile id. */
   profileMap: Record<string, string>;
   /** The record field a holder's subject identifier is matched against. */
@@ -438,6 +452,10 @@ export const loadConfig = (): Oid4vcConfig => ({
   authority: {
     baseUrl: (process.env.AUTHORITY_BASE_URL || '').trim(),
     token: process.env.AUTHORITY_TOKEN || undefined,
+    tokenUrl: (process.env.AUTHORITY_TOKEN_URL || '').trim() || undefined,
+    clientId: (process.env.AUTHORITY_CLIENT_ID || '').trim() || undefined,
+    clientSecret: process.env.AUTHORITY_CLIENT_SECRET || undefined,
+    scope: (process.env.AUTHORITY_SCOPE || '').trim() || undefined,
     profileMap: parseStringMap(
       process.env.AUTHORITY_PROFILE_MAP || '',
       'AUTHORITY_PROFILE_MAP',
