@@ -39,6 +39,11 @@ interface OfferSession {
   vct?: string;
   issuerDid: string;
   claims: Record<string, any>;
+  /**
+   * When the issued credential stops being valid (ISO date-time), e.g. the
+   * birthday on which a derived "not over 18" becomes wrong. Absent: no expiry.
+   */
+  expirationDate?: string;
   preAuthCode: string;
   txCodeRequired: boolean;
   /** True when the offer carries authorization_code instead of pre-authorized_code. */
@@ -324,6 +329,8 @@ export class Oid4vciService {
       tx_code_required?: boolean;
       tags?: string[];
       deferred_claim_id?: string;
+      /** Optional ISO date / date-time after which the credential is invalid; must be in the future. */
+      expiration_date?: string;
       /**
        * Which grant the offer should carry.
        *
@@ -438,6 +445,7 @@ export class Oid4vciService {
         'server_error: authorization_code offers require KEYCLOAK_PUBLIC_URL to be configured',
       );
     }
+    const expirationDate = this.parseExpirationDate(body.expiration_date);
     const preAuthCode = this.randomToken();
     // A transaction code exists to substitute for authentication. With
     // authorization_code the holder authenticates for real, so a PIN would be
@@ -459,6 +467,7 @@ export class Oid4vciService {
       // schema) always carrying the same one hardcoded issuer.
       issuerDid: cfg.author || this.tokens.getIssuerDid(),
       claims: body.claims || {},
+      ...(expirationDate ? { expirationDate } : {}),
       preAuthCode,
       txCodeRequired,
       txCode,
@@ -623,6 +632,19 @@ export class Oid4vciService {
   }
 
   // --- Nonce ---------------------------------------------------------------
+
+  /** Validates an offer's optional expiration_date: a real date, in the future. */
+  private parseExpirationDate(value: unknown): string | undefined {
+    if (value === undefined || value === null || value === '') return undefined;
+    const date = new Date(String(value));
+    if (typeof value !== 'string' || Number.isNaN(date.getTime())) {
+      throw new BadRequestException('invalid_request: expiration_date is not a valid date');
+    }
+    if (date.getTime() <= Date.now()) {
+      throw new BadRequestException('invalid_request: expiration_date must be in the future');
+    }
+    return date.toISOString();
+  }
 
   async issueNonce(): Promise<string> {
     const nonce = this.randomToken();
@@ -902,7 +924,7 @@ export class Oid4vciService {
     // endpoint the issuing authority hosts against its own database. Resolved per
     // type, so authorities with different systems of record coexist here.
     const properties = Object.keys(cfg.schema?.properties ?? {});
-    const { claims, missing } = await this.resolveClaimsFor(cfg, subjectId, properties);
+    const { claims, missing, validUntil } = await this.resolveClaimsFor(cfg, subjectId, properties);
     if (missing.length) {
       throw new BadRequestException(
         `credential_request_denied: your record is missing required ${missing.join(', ')}. ` +
@@ -924,6 +946,9 @@ export class Oid4vciService {
       vct: format === 'vc+sd-jwt' ? normalizeVct(cfg.vct, this.config.publicUrl) : undefined,
       issuerDid: cfg.author || this.tokens.getIssuerDid(),
       claims,
+      // A derived answer that will change (a minor's "not over 18") limits the
+      // credential's life to the day it changes.
+      ...(validUntil ? { expirationDate: new Date(`${validUntil}T00:00:00Z`).toISOString() } : {}),
       // No pre-auth code and no PIN: the Keycloak login already established who
       // this is, which is precisely what a tx_code exists to substitute for.
       preAuthCode: '',
@@ -1060,6 +1085,7 @@ export class Oid4vciService {
       type: ['VerifiableCredential', typeName],
       issuer: session.issuerDid,
       issuanceDate: new Date().toISOString(),
+      ...(session.expirationDate ? { expirationDate: session.expirationDate } : {}),
       credentialSubject: {
         ...(holderDid ? { id: holderDid } : {}),
         ...session.claims,

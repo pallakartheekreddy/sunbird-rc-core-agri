@@ -429,6 +429,9 @@ export class Oid4vpService {
         domain: txn.clientId,
       });
       const vcChecks = verifyRes?.checks?.[0] || {};
+      // Before the proof: an expired credential can also fail proof
+      // verification, and "expired" is the reason the holder can act on.
+      this.assertNotExpired(vcChecks, checks);
       if (vcChecks.proof !== 'OK') {
         throw new Error('SD-JWT+KB presentation invalid (signature, nonce, or audience)');
       }
@@ -439,6 +442,7 @@ export class Oid4vpService {
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
       checks.revocation = 'OK';
+      checks.expiry = 'OK';
 
       // Claim reconstruction is independent of the trust check above —
       // extractCredentials() already tolerates a trailing KB-JWT segment
@@ -559,6 +563,9 @@ export class Oid4vpService {
         const verifyRes = await this.credentials.verify(vc.raw);
         const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
         const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
+        // Before the proof: the VC library also fails the proof of an expired
+        // credential, and "expired" is the reason the holder can act on.
+        this.assertNotExpired(verifyRes?.checks?.[0], checks);
         if (!proofOk) throw new Error('embedded VC signature invalid');
         if (!notRevoked) throw new Error('embedded VC revoked');
 
@@ -581,6 +588,7 @@ export class Oid4vpService {
       checks.credentialSignatures = 'OK';
       checks.holderBinding = 'OK';
       checks.revocation = 'OK';
+      checks.expiry = 'OK';
       return { presented, holderDid: entryHolderDid };
     }
 
@@ -622,6 +630,9 @@ export class Oid4vpService {
       const verifyRes = await this.credentials.verify(vc.raw);
       const proofOk = verifyRes?.checks?.[0]?.proof === 'OK';
       const notRevoked = verifyRes?.checks?.[0]?.revoked !== 'NOK';
+      // Before the proof: the VC library also fails the proof of an expired
+      // credential, and "expired" is the reason the holder can act on.
+      this.assertNotExpired(verifyRes?.checks?.[0], checks);
       if (!proofOk) throw new Error('embedded VC signature invalid');
       if (!notRevoked) throw new Error('embedded VC revoked');
 
@@ -644,6 +655,7 @@ export class Oid4vpService {
     checks.credentialSignatures = 'OK';
     checks.holderBinding = 'OK';
     checks.revocation = 'OK';
+    checks.expiry = 'OK';
     return { presented, holderDid };
   }
 
@@ -756,6 +768,19 @@ export class Oid4vpService {
       }
       return SUITE_ALG[p?.type] ?? String(p?.type ?? 'unknown');
     });
+  }
+
+  /**
+   * Refuses a credential past its expirationDate (SD-JWT `exp`), as reported by
+   * credentials-service. Recorded as its own check so a relying party can tell
+   * "expired" from a bad signature: e.g. a minor's "not over 18" issued until
+   * their 18th birthday.
+   */
+  private assertNotExpired(vcCheck: any, checks: Record<string, string>): void {
+    if (vcCheck?.expired === 'NOK') {
+      checks.expiry = 'NOK';
+      throw new Error('credential expired');
+    }
   }
 
   private presentationAlgs(sdJwt: string): string[] {
