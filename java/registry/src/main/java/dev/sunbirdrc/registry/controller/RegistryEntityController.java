@@ -28,6 +28,7 @@ import dev.sunbirdrc.registry.service.impl.SignatureV2ServiceImpl;
 import dev.sunbirdrc.registry.transform.Configuration;
 import dev.sunbirdrc.registry.transform.Data;
 import dev.sunbirdrc.registry.transform.ITransformer;
+import dev.sunbirdrc.registry.util.ExternalTemplateUrlPolicy;
 import dev.sunbirdrc.registry.util.ViewTemplateManager;
 import dev.sunbirdrc.validators.ValidationException;
 import org.agrona.Strings;
@@ -84,6 +85,9 @@ public class RegistryEntityController extends AbstractController {
     boolean securityEnabled;
     @Value("${certificate.enableExternalTemplates:false}")
     boolean externalTemplatesEnabled;
+    // Hosts a `template` header URL may point at; empty allows none.
+    @Value("${certificate.externalTemplates.allowedHosts:}")
+    String externalTemplateAllowedHosts;
     @Value("${search.offset:0}")
     private int searchOffset;
     @Value("${search.limit:2000}")
@@ -578,7 +582,12 @@ public class RegistryEntityController extends AbstractController {
 
     private String getTemplateUrlFromRequest(HttpServletRequest request, String entityName) throws UnreachableException {
         if (externalTemplatesEnabled && !StringUtils.isEmpty(request.getHeader(Template))) {
-            return request.getHeader(Template);
+            String templateUrl = request.getHeader(Template);
+            if (!new ExternalTemplateUrlPolicy(externalTemplateAllowedHosts).isAllowed(templateUrl)) {
+                logger.warn("Refused a template URL that is not on an allowed host (certificate.externalTemplates.allowedHosts)");
+                throw new IllegalArgumentException("template URL is not an allowed host");
+            }
+            return templateUrl;
         }
         if (definitionsManager.getCertificateTemplates(entityName) != null && definitionsManager.getCertificateTemplates(entityName).size() > 0 && !StringUtils.isEmpty(request.getHeader(TemplateKey))) {
             String templateUri = definitionsManager.getCertificateTemplates(entityName).getOrDefault(request.getHeader(TemplateKey), null);

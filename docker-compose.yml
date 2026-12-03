@@ -116,7 +116,7 @@ services:
       - registry_base_apis_enable=false
       - sunbird_keycloak_user_password=${KEYCLOAK_DEFAULT_USER_PASSWORD}
       - logging.level.root=INFO
-      - enable_external_templates=true
+      - enable_external_templates=false
       - async_enabled=${ASYNC_ENABLED-false}
       - authentication_enabled=${AUTHENTICATION_ENABLED-false}
       - kafka_bootstrap_address=kafka:9092

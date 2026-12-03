@@ -238,6 +238,9 @@ certificate:
   apiUrl: ${pdf_url:http://localhost:8078/api/v1/certificate}
   templateFolderPath: ${template_folder_path:public/_schemas/templates/}
   enableExternalTemplates: ${enable_external_templates:false}
+  externalTemplates:
+    # Comma-separated hosts that a `template` header URL may point at. Empty allows none.
+    allowedHosts: ${external_templates_allowed_hosts:}
 
 # OID4VCI wallet-offer hook. Off by default: when disabled the registry never
 # calls oid4vc-service and behaves exactly as before. When enabled, after a
